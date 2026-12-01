@@ -1,3 +1,5 @@
+![Snake gameplay with BFS pathfinding visualization](Render/render.gif)
+
 # Snake with BFS Pathfinding
 
 Play grid-based Snake and toggle a visualization of the shortest route to the current fruit. Steer around four static barriers, collect fruit to grow and score, and restart after a collision or a full board. The snake moves one cell every 160 ms. Rendering targets 60 FPS independently of movement.
