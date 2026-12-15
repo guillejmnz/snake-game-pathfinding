@@ -1,28 +1,6 @@
 #include "Game.h"
 
-#include "Pathfinder.h"
 #include "raylib.h"
-
-#include <string>
-
-namespace {
-constexpr double MoveInterval = 0.16;
-constexpr Color BackgroundColor{22, 25, 28, 255};
-constexpr Color GridColor{34, 38, 42, 255};
-constexpr Color ObstacleColor{104, 113, 122, 255};
-constexpr Color HeadColor{117, 246, 99, 255};
-constexpr Color BodyColor{42, 169, 101, 255};
-constexpr Color FruitColor{242, 80, 90, 255};
-constexpr Color HudColor{30, 34, 38, 255};
-constexpr Color PathColor{57, 220, 235, 112};
-
-void DrawCell(Cell cell, Color color, int inset)
-{
-    DrawRectangle(cell.x * Game::CellSize + inset,
-                  Game::HudHeight + cell.y * Game::CellSize + inset,
-                  Game::CellSize - 2 * inset, Game::CellSize - 2 * inset, color);
-}
-}
 
 Game::Game()
 {
@@ -31,26 +9,20 @@ Game::Game()
 
 void Game::Update(float frameTime)
 {
-    bool restarted = false;
     for (int key = GetKeyPressed(); key != 0; key = GetKeyPressed()) {
-        switch (key) {
-        case KEY_W: case KEY_UP: m_snake.QueueDirection(Direction::Up); break;
-        case KEY_D: case KEY_RIGHT: m_snake.QueueDirection(Direction::Right); break;
-        case KEY_S: case KEY_DOWN: m_snake.QueueDirection(Direction::Down); break;
-        case KEY_A: case KEY_LEFT: m_snake.QueueDirection(Direction::Left); break;
-        case KEY_P:
-            m_showPath = !m_showPath;
-            RefreshPath();
-            break;
-        case KEY_R:
-            Restart();
-            restarted = true;
-            break;
-        default: break;
-        }
+        PressKey(key);
     }
-    if (restarted || m_state != State::Playing) {
+    const bool boardReset = m_boardReset;
+    m_boardReset = false;
+    if (boardReset || m_paused || m_state != State::Playing) {
         return;
+    }
+
+    // The power-up lasts 10 seconds of gameplay time, independent of frame rate.
+    const bool wasAi = m_aiTimer.Active();
+    m_aiTimer.Tick(frameTime);
+    if (wasAi && !m_aiTimer.Active()) {
+        m_notice = "Power-up expired - you have control";
     }
 
     m_elapsed += frameTime;
@@ -60,97 +32,170 @@ void Game::Update(float frameTime)
     }
 }
 
+void Game::PressKey(int key)
+{
+    switch (key) {
+    case KEY_W: case KEY_UP: case KEY_D: case KEY_RIGHT:
+    case KEY_S: case KEY_DOWN: case KEY_A: case KEY_LEFT: {
+        // Player input never interferes with the AI.
+        if (GetMode() == Mode::Ai) {
+            break;
+        }
+        const Cell direction = (key == KEY_W || key == KEY_UP)      ? Direction::Up
+                             : (key == KEY_D || key == KEY_RIGHT) ? Direction::Right
+                             : (key == KEY_S || key == KEY_DOWN)  ? Direction::Down
+                                                                  : Direction::Left;
+        m_snake.QueueDirection(direction);
+        break;
+    }
+    case KEY_P:
+        m_showRoute = !m_showRoute;
+        break;
+    case KEY_SPACE:
+        if (m_state == State::Playing) {
+            m_paused = !m_paused;
+            if (!m_paused) {
+                m_notice.clear();
+            }
+        }
+        break;
+    case KEY_R:
+        Restart();
+        m_boardReset = true;
+        break;
+    case KEY_LEFT_BRACKET:
+        ChangeGridSize(-1);
+        m_boardReset = true;
+        break;
+    case KEY_RIGHT_BRACKET:
+        ChangeGridSize(1);
+        m_boardReset = true;
+        break;
+    case KEY_ONE:
+        LoadDemo(DemoScenarios::CheapestVersusShortest(m_grid),
+                 "Demo 1: cheapest vs fewest moves - Space to start");
+        m_boardReset = true;
+        break;
+    case KEY_TWO:
+        LoadDemo(DemoScenarios::BlockedFruit(m_grid), "Demo 2: fruit enclosed by body - Space to start");
+        m_boardReset = true;
+        break;
+    case KEY_THREE:
+        SpawnPowerUpNow();
+        break;
+    default:
+        break;
+    }
+}
+
 void Game::Restart()
 {
-    m_snake.Reset();
+    m_snake.Reset(m_grid);
+    m_powerUp.Clear();
+    m_aiTimer.Stop();
     m_score = 0;
+    m_fruitsEaten = 0;
     m_elapsed = 0.0;
+    m_paused = false;
+    m_notice.clear();
     m_state = m_fruit.Spawn(m_grid, m_snake.Body()) ? State::Playing : State::BoardCleared;
-    RefreshPath();
+    RefreshPlan();
+}
+
+void Game::ChangeGridSize(int delta)
+{
+    const int count = static_cast<int>(GridSizes.size());
+    m_gridSizeIndex = static_cast<std::size_t>((static_cast<int>(m_gridSizeIndex) + delta + count) % count);
+    m_grid = Grid(GridSizes[m_gridSizeIndex]);
+    Restart();
+}
+
+void Game::LoadDemo(const std::optional<DemoScenario>& scenario, const char* notice)
+{
+    if (!scenario) {
+        m_notice = "That demo does not fit this grid size";
+        return;
+    }
+    Restart();
+    m_snake.Place(scenario->body, scenario->heading);
+    m_fruit.Place(scenario->fruit);
+    m_aiTimer.Activate();
+    m_paused = true; // Lets the presenter explain the planned route before it runs.
+    m_notice = notice;
+    RefreshPlan();
+}
+
+void Game::SpawnPowerUpNow()
+{
+    if (m_state == State::Playing && m_powerUp.Spawn(m_grid, m_snake.Body(), m_fruit.Position())) {
+        m_notice = "Power-up spawned";
+        RefreshPlan();
+    }
 }
 
 void Game::Step()
 {
+    if (GetMode() == Mode::Ai) {
+        // Replan from the current state immediately before every move, then take
+        // only the first move of the new route.
+        m_plan = AutoPilot::Decide(m_grid, m_snake, Targets());
+        if (m_plan.direction) {
+            m_snake.Steer(*m_plan.direction);
+        }
+        // With no direction every move collides, and the normal game-over check runs.
+    }
+
     const Cell next = m_snake.NextHead();
-    const bool growing = m_fruit.Position() == next;
-    if (!Grid::Contains(next) || m_grid.IsObstacle(next) || m_snake.HitsBody(next, growing)) {
+    const bool eatsFruit = m_fruit.Position() == next;
+    const bool eatsPowerUp = m_powerUp.Position() == next;
+    const bool growing = eatsFruit || eatsPowerUp;
+    if (!m_grid.Contains(next) || m_grid.IsObstacle(next) || m_snake.HitsBody(next, growing)) {
         m_state = State::GameOver;
-        RefreshPath();
+        RefreshPlan();
         return;
     }
 
     m_snake.Move(growing);
-    if (growing) {
+    if (eatsPowerUp) {
         ++m_score;
-        if (!m_fruit.Spawn(m_grid, m_snake.Body())) {
+        m_powerUp.Clear();
+        m_aiTimer.Activate(); // Starts AI mode, or resets the countdown to 10 seconds.
+        m_notice = "Power-up! AI has control for 10 seconds";
+    }
+    if (eatsFruit) {
+        ++m_score;
+        ++m_fruitsEaten;
+        if (!m_fruit.Spawn(m_grid, m_snake.Body(), m_powerUp.Position())) {
             m_state = State::BoardCleared;
+        } else if (m_fruitsEaten % FruitsPerPowerUp == 0 && !m_powerUp.Position()) {
+            m_powerUp.Spawn(m_grid, m_snake.Body(), m_fruit.Position());
         }
     }
-    RefreshPath();
+    RefreshPlan();
 }
 
-void Game::RefreshPath()
+void Game::RefreshPlan()
 {
-    const auto fruit = m_fruit.Position();
-    if (m_showPath && m_state == State::Playing && fruit) {
-        m_path = Pathfinder::FindPath(m_grid, m_snake.Body(), m_snake.Heading(), *fruit);
-    } else {
-        m_path.clear();
+    if (m_state != State::Playing) {
+        m_plan = {};
+        m_fewestMoves = {};
+        return;
     }
+    // In Human mode this is only a hint; in AI mode Step() recomputes it before moving.
+    m_plan = AutoPilot::Decide(m_grid, m_snake, Targets());
+    m_fewestMoves = m_plan.route.Found()
+        ? Pathfinder::FindFewestMovesRoute(m_grid, m_snake.Body(), m_snake.Heading(), m_plan.route.cells.back())
+        : Route{};
 }
 
-void Game::Draw() const
+std::vector<Cell> Game::Targets() const
 {
-    ClearBackground(BackgroundColor);
-    for (int x = 0; x < WindowWidth; x += CellSize) {
-        DrawRectangle(x, HudHeight, 2, WindowHeight - HudHeight, GridColor);
-    }
-    for (int y = HudHeight; y < WindowHeight; y += CellSize) {
-        DrawRectangle(0, y, WindowWidth, 2, GridColor);
-    }
-
-    for (int index = 0; index < Grid::CellCount; ++index) {
-        const Cell cell = Grid::FromIndex(index);
-        if (m_grid.IsObstacle(cell)) {
-            DrawCell(cell, ObstacleColor, 1);
-        }
-    }
-
-    for (Cell cell : m_path) {
-        if (cell != m_snake.Head()) {
-            DrawCell(cell, PathColor, 1);
-        }
-    }
-    for (Cell cell : m_snake.Body()) {
-        DrawCell(cell, cell == m_snake.Head() ? HeadColor : BodyColor, 2);
-    }
+    std::vector<Cell> targets;
     if (const auto fruit = m_fruit.Position()) {
-        DrawCell(*fruit, FruitColor, 4);
+        targets.push_back(*fruit);
     }
-
-    DrawHud();
-}
-
-void Game::DrawHud() const
-{
-    DrawRectangle(0, 0, WindowWidth, HudHeight, HudColor);
-    const std::string score = "Score " + std::to_string(m_score);
-    DrawText(score.c_str(), 14, 5, 20, WHITE);
-    DrawText("WASD / Arrows  Move     P  Toggle BFS     R  Restart     Esc  Exit", 14, 28, 20, WHITE);
-
-    const char* pathStatus = m_showPath ? "BFS on" : "BFS off";
-    if (m_showPath && m_state == State::Playing && m_path.empty()) {
-        pathStatus = "BFS on - no path found";
+    if (const auto powerUp = m_powerUp.Position()) {
+        targets.push_back(*powerUp);
     }
-    DrawText(pathStatus, 160, 5, 20, WHITE);
-
-    const char* message = nullptr;
-    if (m_state == State::GameOver) {
-        message = "Game over - press R to restart";
-    } else if (m_state == State::BoardCleared) {
-        message = "Board cleared - press R to restart";
-    }
-    if (message != nullptr) {
-        DrawText(message, WindowWidth - 14 - MeasureText(message, 20), 5, 20, WHITE);
-    }
+    return targets;
 }

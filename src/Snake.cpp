@@ -8,16 +8,30 @@ Snake::Snake()
     Reset();
 }
 
-void Snake::Reset()
+void Snake::Reset(const Grid& grid)
 {
-    m_body = {{5, 15}, {4, 15}, {3, 15}};
-    m_direction = Direction::Right;
-    m_pendingDirection = m_direction;
+    // On the 32 x 30 reference board this is the original start: (5, 15).
+    const Cell head{std::max(2, grid.Columns() / 6), grid.Rows() / 2};
+    Place({head, head + Direction::Left, head + Direction::Left + Direction::Left}, Direction::Right);
+}
+
+void Snake::Place(const std::deque<Cell>& body, Cell heading)
+{
+    m_body = body;
+    m_direction = heading;
+    m_pendingDirection = heading;
 }
 
 void Snake::QueueDirection(Cell direction)
 {
     if (m_pendingDirection == m_direction && direction != -m_direction) {
+        m_pendingDirection = direction;
+    }
+}
+
+void Snake::Steer(Cell direction)
+{
+    if (direction != -m_direction) {
         m_pendingDirection = direction;
     }
 }
