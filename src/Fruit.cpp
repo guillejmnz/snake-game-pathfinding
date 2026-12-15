@@ -1,31 +1,46 @@
 #include "Fruit.h"
 
-#include <array>
+#include <vector>
 
-bool Fruit::Spawn(const Grid& grid, const std::deque<Cell>& segments)
+bool Fruit::Spawn(const Grid& grid, const std::deque<Cell>& segments, std::optional<Cell> avoid)
 {
-    std::array<bool, Grid::CellCount> occupied{};
+    std::vector<bool> occupied(static_cast<std::size_t>(grid.CellCount()), false);
     for (Cell cell : segments) {
-        occupied[Grid::Index(cell)] = true;
+        if (grid.Contains(cell)) {
+            occupied[grid.Index(cell)] = true;
+        }
+    }
+    if (avoid && grid.Contains(*avoid)) {
+        occupied[grid.Index(*avoid)] = true;
     }
 
-    std::array<Cell, Grid::CellCount> freeCells{};
-    int freeCount = 0;
-    for (int index = 0; index < Grid::CellCount; ++index) {
-        const Cell cell = Grid::FromIndex(index);
+    std::vector<Cell> freeCells;
+    freeCells.reserve(static_cast<std::size_t>(grid.CellCount()));
+    for (int index = 0; index < grid.CellCount(); ++index) {
+        const Cell cell = grid.FromIndex(index);
         if (!occupied[index] && !grid.IsObstacle(cell)) {
-            freeCells[freeCount++] = cell;
+            freeCells.push_back(cell);
         }
     }
 
-    if (freeCount == 0) {
+    if (freeCells.empty()) {
         m_position.reset();
         return false;
     }
 
-    const int picked = std::uniform_int_distribution<int>(0, freeCount - 1)(m_random);
-    m_position = freeCells[picked];
+    const int last = static_cast<int>(freeCells.size()) - 1;
+    m_position = freeCells[std::uniform_int_distribution<int>(0, last)(m_random)];
     return true;
+}
+
+void Fruit::Place(Cell cell)
+{
+    m_position = cell;
+}
+
+void Fruit::Clear()
+{
+    m_position.reset();
 }
 
 std::optional<Cell> Fruit::Position() const

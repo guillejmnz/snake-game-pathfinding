@@ -9,9 +9,9 @@ if not os.isfile(raylib .. "/raylib.h") then
     error("Raylib source is missing. Run the setup script for your platform.")
 end
 
-workspace "Snake-BFS"
+workspace "AI-Snake"
     configurations { "Debug", "Release" }
-    startproject "Snake-BFS"
+    startproject "AI-Snake"
     system (targetSystem)
     location ("build/" .. targetSystem)
     targetdir "bin/%{cfg.system}/%{cfg.buildcfg}"
@@ -38,7 +38,10 @@ project "LogicTests"
     language "C++"
     cppdialect (_OPTIONS["cpp17"] and "C++17" or "C++20")
     warnings "Extra"
-    files { "tests/LogicTests.cpp", "src/Grid.cpp", "src/Snake.cpp", "src/Fruit.cpp", "src/Pathfinder.cpp" }
+    files {
+        "tests/LogicTests.cpp", "src/Grid.cpp", "src/Snake.cpp", "src/Fruit.cpp", "src/Pathfinder.cpp",
+        "src/AutoPilot.cpp", "src/DemoScenarios.cpp"
+    }
     includedirs { "include" }
 
 project "raylib"
@@ -62,7 +65,7 @@ project "raylib"
 
     filter {}
 
-project "Snake-BFS"
+project "AI-Snake"
     kind "ConsoleApp"
     language "C++"
     cppdialect (_OPTIONS["cpp17"] and "C++17" or "C++20")
